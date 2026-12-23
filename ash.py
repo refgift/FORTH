@@ -23,11 +23,11 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Union
 from collections import deque
 
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 BANNER = f"""\
-Ash {VERSION} — resurrected FORTH
+Ash {VERSION} — resurrected FORTH (Forth-2012 subset + wordsets)
   stack is the whiteboard · dictionary is the language
-  type WORDS for the dictionary, HELP for a map, BYE to leave
+  WORDSETS · ENVIRONMENT? · HELP · BYE
 """
 
 
@@ -73,10 +73,11 @@ class Word:
     smudge: bool = False          # hidden while being defined (classic)
     doc: str = ""
     source: str = ""              # original text for SEE
+    wordset: str = "CORE"         # Forth-2012 wordset label
 
     def __repr__(self) -> str:
         kind = "imm" if self.immediate else "col" if isinstance(self.body, list) else "prim"
-        return f"<Word {self.name} {kind}>"
+        return f"<Word {self.name} {kind} {self.wordset}>"
 
 
 # ---------------------------------------------------------------------------
@@ -84,9 +85,10 @@ class Word:
 # ---------------------------------------------------------------------------
 
 class Ash:
-    def __init__(self):
+    def __init__(self, argv: Optional[List[str]] = None):
         self.ds: List[Any] = []           # data stack
         self.rs: List[Any] = []           # return stack
+        self.fs: List[float] = []         # floating-point stack (FLOATING)
         self.dict: Dict[str, Word] = {}   # name → Word (latest wins)
         self.order: List[str] = []        # definition order for WORDS
         self.base: int = 10
@@ -103,7 +105,19 @@ class Ash:
         self._here_mem: Dict[int, Any] = {}  # simple cell memory for VARIABLE
         self._here: int = 1000
         self._strings: Dict[int, str] = {}
+        self.argv: List[str] = list(argv or [])
+        self.exit_code: int = 0
+        self.wordsets_present: set = set()
+        self._required: set = set()
+        self.files: Dict[int, Any] = {}
+        self._next_fid: int = 1
+        self.float_precision: int = 6
         self._install_core()
+        try:
+            from wordsets import install_all
+            install_all(self)
+        except ImportError:
+            pass
 
     # -- stack helpers -------------------------------------------------------
 
@@ -133,9 +147,9 @@ class Ash:
 
     # -- dictionary ----------------------------------------------------------
 
-    def define(self, name: str, body: Any, *, immediate: bool = False, doc: str = "") -> Word:
+    def define(self, name: str, body: Any, *, immediate: bool = False, doc: str = "", wordset: str = "CORE") -> Word:
         key = name.upper()
-        w = Word(name=key, body=body, immediate=immediate, doc=doc)
+        w = Word(name=key, body=body, immediate=immediate, doc=doc, wordset=wordset)
         if key not in self.dict:
             self.order.append(key)
         self.dict[key] = w
@@ -235,7 +249,20 @@ class Ash:
             self.input_pos += 1
         return self.input_buf[start:self.input_pos]
 
-    def parse_number(self, token: str) -> Optional[Union[int, float]]:
+    def parse_float(self, token: str) -> Optional[float]:
+        """Forth-2012: with FLOATING and decimal BASE, r-numbers go to the FP stack."""
+        if self.base != 10 or "FLOATING" not in self.wordsets_present:
+            return None
+        t = token
+        if not any(c in t for c in ".eE"):
+            return None
+        # reject dotted hex-looking tokens already handled elsewhere
+        try:
+            return float(t)
+        except ValueError:
+            return None
+
+    def parse_number(self, token: str) -> Optional[int]:
         t = token
         base = self.base
         if t.startswith("0x") or t.startswith("0X"):
@@ -248,13 +275,8 @@ class Ash:
                 return int(t, 2)
             except ValueError:
                 return None
-        if "." in t and base == 10:
-            try:
-                return float(t)
-            except ValueError:
-                return None
         # base prefix: 2#1010  16#FF
-        if "#" in t:
+        if "#" in t and not t.startswith("#"):
             left, _, right = t.partition("#")
             try:
                 b = int(left)
@@ -285,6 +307,15 @@ class Ash:
                 self.current.body.append(w)
             else:
                 self.execute(w)
+            return
+        # floating literal → FP stack when FLOATING wordset present
+        fnum = self.parse_float(token)
+        if fnum is not None:
+            if self.state == "compile":
+                assert self.current is not None
+                self.current.body.append(("flit", fnum))
+            else:
+                self.fs.append(float(fnum))
             return
         num = self.parse_number(token)
         if num is not None:
@@ -336,6 +367,8 @@ class Ash:
         op = cell[0]
         if op == "lit":
             self.push(cell[1])
+        elif op == "flit":
+            self.fs.append(float(cell[1]))
         elif op == "branch":
             self.ip = cell[1]
         elif op == "0branch":
@@ -1026,23 +1059,26 @@ class Ash:
             print(f"({len(names)} words)")
         def _help(vm: Ash) -> None:
             print("""\
-Ash map
-  stacks     DUP DROP SWAP OVER ROT DEPTH .S
-  math       + - * / MOD NEGATE ABS MIN MAX
-  compare    = <> < > 0= TRUE FALSE
-  flow       : ; IF ELSE THEN BEGIN UNTIL WHILE REPEAT DO LOOP
-  memory     VARIABLE CONSTANT VALUE TO @ ! CREATE ALLOT
-  strings    S" ." TYPE
-  look       WORDS SEE HELP .S
-  host       INCLUDE BYE LOAD (file) SHELL
-  bases      HEX DECIMAL BINARY  (BASE @)
+Ash map — Forth-2012 subset (not a paid-standard claim)
+  CORE       stacks math compare : ; IF DO @ ! CREATE S" ."
+  CORE-EXT   VALUE TO DEFER IS CASE MARKER [] POSTPONE
+  EXCEPTION  CATCH THROW ABORT ABORT"
+  FILE       OPEN-FILE READ-LINE INCLUDED REQUIRE R/O W/O
+  FLOATING   F+ F- F* F/ F. S>F F>S FSQRT  (own stack; 1.5e2)
+  DOUBLE     D+ D- D. 2@ 2! 2CONSTANT
+  STRING     COMPARE /STRING SEARCH -TRAILING
+  MEMORY     ALLOCATE FREE RESIZE MOVE FILL
+  FACILITY   MS PAGE TIME&DATE AT-XY
+  TOOLS      WORDS SEE .S DUMP ? BYE
+  HOST       ARGC ARGV EXIT-CODE GETENV SYSTEM
+  query      WORDSETS   S" FILE" ENVIRONMENT?
 Principles
   1. stack is the whiteboard — values flow through it
   2. dictionary is the language — : square DUP * ; grows it
 """)
         def _bye(vm: Ash) -> None:
             vm.quit_flag = True
-            raise SystemExit(0)
+            raise SystemExit(vm.exit_code)
         def _include(vm: Ash) -> None:
             name = vm.word()
             if not name:
@@ -1123,8 +1159,8 @@ Principles
         def _invert_flag(vm: Ash) -> None:
             vm.push(0 if vm.pop() else -1)
         self._prim("NOT", _invert_flag, doc="( flag -- flag ) logical not")
-
-        # mark dictionary snapshot for FORGET safety on core? skip — keep simple
+        self.wordsets_present.add("CORE")
+        self.wordsets_present.add("TOOLS")
 
 
 def _format_base(n: int, base: int) -> str:
@@ -1259,20 +1295,16 @@ def _show_stack(vm: Ash) -> None:
 
 
 def run_file(path: str, *, args: Optional[List[str]] = None) -> int:
-    vm = Ash()
+    args = list(args or [])
+    vm = Ash(argv=args)
     prelude = Path(__file__).resolve().parent / "lib" / "prelude.ash"
     if prelude.is_file():
         vm.include_file(prelude)
-    # push argv-like
-    if args:
-        for a in reversed(args):
-            vm.push(a)
-        vm.push(len(args))
     try:
         vm.include_file(path)
-        return 0
+        return vm.exit_code
     except SystemExit as e:
-        return int(e.code) if isinstance(e.code, int) else 0
+        return int(e.code) if isinstance(e.code, int) else vm.exit_code
     except AshError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1286,21 +1318,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("usage: ash [file.ash] [args...]")
         print("       ash -c 'words...'")
         print("       ash              # REPL")
+        print("wordsets: CORE CORE-EXT EXCEPTION FILE FLOATING DOUBLE STRING")
+        print("          MEMORY FACILITY TOOLS TOOLS-EXT HOST")
         return 0
     if argv[0] in ("-v", "--version"):
         print(f"Ash {VERSION}")
         return 0
     if argv[0] == "-c":
         code = " ".join(argv[1:])
-        vm = Ash()
+        vm = Ash(argv=[])
         prelude = Path(__file__).resolve().parent / "lib" / "prelude.ash"
         if prelude.is_file():
             vm.include_file(prelude)
         try:
             vm.interpret_line(code, source="-c")
-            return 0
+            return vm.exit_code
         except SystemExit as e:
-            return int(e.code) if isinstance(e.code, int) else 0
+            return int(e.code) if isinstance(e.code, int) else vm.exit_code
         except AshError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
@@ -1308,4 +1342,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    # Ensure `import ash` and `python3 ash.py` share one module identity
+    # (wordsets and tests import ash.Word / ash.Ash).
+    if sys.modules.get("ash") is not sys.modules.get("__main__"):
+        sys.modules.setdefault("ash", sys.modules["__main__"])
     sys.exit(main())

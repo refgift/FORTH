@@ -184,5 +184,74 @@ class TestDemo(unittest.TestCase):
         self.assertIn("5050", out)  # 100 SUM-TO
 
 
+class TestWordsets(unittest.TestCase):
+    def test_wordsets_present(self):
+        vm = Ash()
+        for ws in ("CORE", "FILE", "FLOATING", "EXCEPTION", "HOST", "TOOLS"):
+            self.assertIn(ws, vm.wordsets_present)
+
+    def test_environment_query(self):
+        vm = run('S" FLOATING" ENVIRONMENT?')
+        self.assertEqual(vm.ds[-1], -1)
+        self.assertEqual(vm.ds[-2], -1)
+
+    def test_float_stack(self):
+        vm = run("2 S>F 3 S>F F* F>S")
+        self.assertEqual(vm.ds[-1], 6)
+        vm2 = run("1.5e1 F>S")
+        self.assertEqual(vm2.ds[-1], 15)
+
+    def test_catch_throw(self):
+        vm = run(": BOOM 7 THROW ; ' BOOM CATCH")
+        self.assertEqual(vm.ds[-1], 7)
+
+    def test_catch_ok(self):
+        vm = run(": FINE 3 ; ' FINE CATCH")
+        self.assertEqual(vm.ds[-2:], [3, 0])
+
+    def test_file_roundtrip(self):
+        path = "/tmp/ash-test-ws.txt"
+        vm = Ash()
+        prelude = Path(__file__).resolve().parent / "lib" / "prelude.ash"
+        if prelude.is_file():
+            vm.include_file(prelude)
+        # CREATE-FILE ( path fam -- fileid ior )
+        vm.interpret_line(f'S" {path}" W/O CREATE-FILE THROW')
+        # stack: fileid
+        vm.interpret_line('DUP S" hi-ash" ROT WRITE-LINE THROW')
+        vm.interpret_line("CLOSE-FILE THROW")
+        vm.interpret_line(f'S" {path}" R/O OPEN-FILE THROW')
+        # stack: fileid
+        vm.interpret_line("DUP READ-LINE THROW DROP")
+        # stack: fileid str
+        self.assertEqual(vm.ds[-1], "hi-ash")
+        vm.interpret_line("DROP CLOSE-FILE THROW")
+
+    def test_argv(self):
+        vm = Ash(argv=["foo", "bar"])
+        vm.interpret_line("ARGC")
+        self.assertEqual(vm.ds[-1], 2)
+        vm.interpret_line("0 ARGV")
+        self.assertEqual(vm.ds[-1], "foo")
+
+    def test_exit_code(self):
+        with self.assertRaises(SystemExit) as cm:
+            run("3 EXIT-CODE")
+        self.assertEqual(cm.exception.code, 3)
+
+    def test_case(self):
+        # default: leave 0 under selector for ENDCASE DROP → 0
+        vm = run(": T CASE 1 OF 10 ENDOF 2 OF 20 ENDOF 0 SWAP ENDCASE ; 1 T 2 T 3 T")
+        self.assertEqual(vm.ds, [10, 20, 0])
+
+    def test_compare(self):
+        self.assertEqual(stack_of('S" a" S" a" COMPARE'), [0])
+        self.assertEqual(stack_of('S" a" S" b" COMPARE'), [-1])
+
+    def test_defer_is(self):
+        vm = run("DEFER OP  : INC 1+ ; ' INC IS OP  5 OP")
+        self.assertEqual(vm.ds, [6])
+
+
 if __name__ == "__main__":
     unittest.main()

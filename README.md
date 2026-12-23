@@ -2,103 +2,108 @@
 
 FORTH is about 56 years old. Ash keeps the soul and rebuilds the body.
 
-## Two principles (where resurrection starts)
+**Ash 0.2** is a *Forth-2012-oriented subset*: the two classic principles, plus optional **wordsets** in the spirit of the ANSI/ISO documents (those PDFs cost money; the wordset *map* is public knowledge).
 
-1. **The stack is the whiteboard.**  
-   Values live on a stack. Words rearrange them. No argument lists — composition is juxtaposition.
+> Not a paid conformance claim. A practical resurrection you can read and extend.
 
-2. **The dictionary is the language.**  
-   Every name is a word. Colon definitions grow the language under your feet:
+## Two principles
 
-```forth
-: SQUARE ( n -- n^2 )  DUP * ;
-5 SQUARE .
-```
-
-Everything else hangs from those two: compilation, control flow, memory, the host.
+1. **The stack is the whiteboard.** Values live there; words rearrange them.
+2. **The dictionary is the language.** `: name ... ;` grows the language under your feet.
 
 ## Quick start
 
 ```bash
-python3 ash.py                 # REPL
-python3 ash.py examples/demo.ash
-python3 ash.py -c '3 4 + . CR'
-python3 test_ash.py            # self-test
+./ash                         # REPL
+./ash examples/demo.ash
+./ash examples/wordsets.ash
+./ash -c 'WORDSETS'
+./ash app.ash arg1 arg2       # ARGC / ARGV inside
+python3 test_ash.py
 ```
 
+## Wordsets (Forth-2012 style)
+
+| Wordset | Role | Examples |
+|---------|------|----------|
+| **CORE** | stacks, arith, `: ;` control, memory, I/O | `DUP + IF @ S"` |
+| **CORE-EXT** | modern CORE | `VALUE TO DEFER IS CASE MARKER POSTPONE` |
+| **EXCEPTION** | non-local exit | `CATCH THROW ABORT ABORT"` |
+| **FILE** | host files | `OPEN-FILE READ-LINE INCLUDED REQUIRE R/O` |
+| **FLOATING** | separate FP stack | `F+ F. S>F 1.5e2 FSQRT` |
+| **DOUBLE** | double-cell-ish | `D+ D. 2@ 2! 2CONSTANT` |
+| **STRING** | string ops | `COMPARE /STRING SEARCH` |
+| **MEMORY** | heap | `ALLOCATE FREE RESIZE MOVE FILL` |
+| **FACILITY** | console/time | `MS PAGE TIME&DATE AT-XY` |
+| **TOOLS** | inspect | `WORDS SEE .S DUMP ? BYE` |
+| **TOOLS-EXT** | meta | `WORDSETS [IF] [DEFINED]` |
+| **HOST** | process | `ARGC ARGV EXIT-CODE GETENV SYSTEM` |
+
+```forth
+WORDSETS
+S" FILE" ENVIRONMENT? . .       \ -1 -1  => present, true
+1.25e1 F.                       \ 12.500000  on FP stack
+: BOOM 5 THROW ;  ' BOOM CATCH .  \ 5
+3 EXIT-CODE                     \ process return code 3
 ```
-ash> 3 4 + .
- 7  ok
-ash> : FACT DUP 1 <= IF DROP 1 ELSE DUP 1- RECURSE * THEN ;
- ok
-ash> 6 FACT .
- 720  ok
-ash> WORDS
-ash> HELP
-ash> BYE
+
+Floats with `.` or `e`/`E` go to the **floating stack** when FLOATING is present (standard-ish). Use `S>F` / `F>S` to cross.
+
+## Command line & exit codes
+
+```bash
+./ash script.ash one two
+```
+
+```forth
+ARGC .          \ 2
+0 ARGV TYPE CR  \ one
+1 ARGV TYPE CR  \ two
+0 EXIT-CODE     \ success   (or 1 EXIT-CODE for failure)
+BYE             \ leaves with last EXIT-CODE / default 0
 ```
 
 ## What is classic
 
 | Idea | In Ash |
 |------|--------|
-| Data stack + return stack | `DUP DROP SWAP >R R>` |
-| Dictionary of words | `WORDS` `SEE` |
-| Colon definitions | `: name ... ;` |
-| Immediate words | `IF` `DO` `."` compile-time |
-| Create / allot / cells | `VARIABLE` `CREATE` `ALLOT` `@` `!` |
-| Bases | `HEX` `DECIMAL` `BINARY` `0xFF` `2#1010` |
-| Extensibility | define new words in terms of old ones |
+| Data + return stacks | `DUP >R R>` |
+| Dictionary | `WORDS SEE` |
+| Colon defs + immediates | `: ; IF DO ."` |
+| CREATE / ALLOT | `VARIABLE CONSTANT @ !` |
+| Bases | `HEX DECIMAL 0xFF 16#FF` |
 
-## What is resurrected (modern bones)
+## What is resurrected
 
-- **Named faults** — stack underflow, undefined word, unclosed `IF`, with stack dump
-- **Strings as values** — `S" hello"` pushes a real string; `TYPE` prints it
-- **VALUE / TO** — mutable named cells without address arithmetic
-- **Floats** when useful — `3.14 2 *`
-- **Host bridge** — `INCLUDE file.ash` · `S" ls" SHELL` · UTF-8 source
-- **HELP** map instead of a dead listing
-- **Prelude** — `FACT` `FIB` `GCD` `SUM-TO` `SQUARE` in `lib/prelude.ash`
-
-## Mental model
-
-```
-  input ──► outer interpreter ──► find word? ──► execute / compile
-                     │
-                     └► number? ──► push / literal
-                     
-  colon body = threaded list of words + branch ops
-  IF/ELSE/THEN · BEGIN/UNTIL/WHILE/REPEAT · DO/LOOP patch branches at compile time
-```
-
-## Example: grow the language
-
-```forth
-: EVEN? ( n -- flag )  2 MOD 0= ;
-: FIZZBUZZ ( n -- )
-  DUP 15 MOD 0= IF DROP ." fizzbuzz " EXIT THEN
-  DUP  3 MOD 0= IF DROP ." fizz "     EXIT THEN
-  DUP  5 MOD 0= IF DROP ." buzz "     EXIT THEN
-  . ;
-: RUN  31 1 DO I FIZZBUZZ LOOP CR ;
-RUN
-```
+- Named errors with stack dump
+- Strings as values (`S" ..."`)
+- Wordset labels + `ENVIRONMENT?`
+- FP stack, file ior codes, `CATCH`/`THROW`
+- Host argv / exit codes / env
+- Prelude: `FACT FIB GCD` in `lib/prelude.ash`
 
 ## Layout
 
 ```
-ash.py              virtual machine + REPL
-lib/prelude.ash     starter dictionary growth
-examples/demo.ash   short tour
-test_ash.py         unit tests
-README.md           this file
+ash.py           VM + REPL + CORE kernel
+wordsets.py      EXCEPTION FILE FLOATING … HOST
+lib/prelude.ash  starter growth
+examples/        demo.ash  wordsets.ash
+test_ash.py
+ash              shell launcher
 ```
 
-## Why resurrect FORTH at all?
+## Mental model
 
-Because the two principles still cut:
+```
+input → find word? → execute / compile
+      → float lit? → FP stack
+      → int lit?   → data stack
 
-- **Stack** forces you to see data flow.
-- **Dictionary** forces you to name ideas and compose them.
+colon body = threaded words + (branch / lit / flit)
+wordsets   = optional dictionaries of related words
+```
 
-Ash is small enough to read in one sitting and open enough to extend until it is *your* language — which was always the FORTH idea.
+## Why bother?
+
+The paid standards encode a good *architecture*: core language + optional wordsets + environmental queries. Ash takes that shape without the invoice — so you can learn, hack, and grow a FORTH that is still *yours*.
